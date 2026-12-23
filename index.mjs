@@ -13,20 +13,25 @@ import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 
 const DIR = process.env.AURABOT_CHATLOG_DIR || '/root/.dsh/plugins-data/aurabot/chatlog'
+const AUTONOMY_DIR = process.env.AURABOT_AUTONOMY_CHATLOG_DIR || '/root/.dsh/autonomy/chatlog'
 const DAY_FILE = /^\d{4}-\d{2}-\d{2}\.jsonl$/
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 const TIME_RE = /^(\d{2}):(\d{2})$/
 const DATE_TIME_RE = /^(\d{2})-(\d{2}) (\d{2}):(\d{2})$/
 
-function dayList() {
+function listDirDays(dir) {
   try {
-    return readdirSync(DIR)
+    return readdirSync(dir)
       .filter((name) => DAY_FILE.test(name))
       .map((name) => name.slice(0, 10))
-      .sort()
   } catch {
     return []
   }
+}
+
+function dayList() {
+  const days = new Set([...listDirDays(DIR), ...listDirDays(AUTONOMY_DIR)])
+  return [...days].sort()
 }
 
 function stamp(t) {
@@ -68,9 +73,9 @@ function matchBound(rowStamp, bound, cmp) {
   return cmp === 'gte' ? target >= bound.text : target <= bound.text
 }
 
-function readDay(day) {
+function readDirDay(dir, day) {
   try {
-    return readFileSync(join(DIR, `${day}.jsonl`), 'utf8')
+    return readFileSync(join(dir, `${day}.jsonl`), 'utf8')
       .split('\n')
       .filter((line) => line.trim() !== '')
       .map((line) => {
@@ -84,6 +89,28 @@ function readDay(day) {
   } catch {
     return []
   }
+}
+
+function readDay(day, wanted = '') {
+  const dirs = wanted === 'autonomy:wake'
+    ? [AUTONOMY_DIR]
+    : wanted === ''
+      ? [DIR, AUTONOMY_DIR]
+      : [DIR]
+  if (dirs.length === 1) return readDirDay(dirs[0], day)
+  const merged = []
+  let idx = 0
+  for (const dir of dirs) {
+    for (const row of readDirDay(dir, day)) {
+      merged.push({ row, idx: idx++ })
+    }
+  }
+  merged.sort((a, b) => {
+    const ta = Number(a.row.t) || 0
+    const tb = Number(b.row.t) || 0
+    return ta !== tb ? ta - tb : a.idx - b.idx
+  })
+  return merged.map((item) => item.row)
 }
 
 function search(args = {}) {
@@ -124,7 +151,7 @@ function search(args = {}) {
 
   const hits = []
   for (const day of days) {
-    for (const row of readDay(day)) {
+    for (const row of readDay(day, wanted)) {
       if (row.forgottenAt) continue
       if (wanted !== '' && String(row.chatId ?? '') !== wanted) continue
       const rowStamp = stamp(row.t)
@@ -163,7 +190,7 @@ function search(args = {}) {
 export default {
   id: 'chatlog-read',
   name: '查流水',
-  version: '0.2.0',
+  version: '0.3.0',
   api: 1,
   description: '给 DSH 会话一个带说话人的本地流水读口（支持 offset 分页与 from/to 时间段过滤）',
   setup(api) {
@@ -184,7 +211,7 @@ export default {
           query: { type: 'string', description: '关键词，空格分隔表示每个词都要出现；不填就是整段流水' },
           date: { type: 'string', description: '只看这一天，填 2026-11-25 这种格式；填了就忽略 days' },
           days: { type: 'integer', description: '往回翻几天，默认 0 表示全部；填正整数就只看最近几天，最多 365' },
-          chat: { type: 'string', description: '只看某个聊天，填 private:1250226509 或 group:1034185861；不填就是全部' },
+          chat: { type: 'string', description: '只看某个聊天，填 private:1250226509、group:1034185861 或 autonomy:wake（自主小房间）；不填就是全部（含 QQ 与自主小房间按时间合并）' },
           limit: { type: 'integer', description: '最多回多少行，默认 60，上限 300' },
           offset: { type: 'integer', description: '可选：从第几条开始按时间正序分页（0-based）。传了之后从头按顺序返回，不传则默认返回最近 limit 条' },
           from: { type: 'string', description: '可选：起始时间（含），格式 HH:MM 或 MM-DD HH:MM' },
